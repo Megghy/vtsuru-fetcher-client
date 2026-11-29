@@ -12,6 +12,7 @@ mod diagnostics;
 mod ffmpeg_install;
 mod ffmpeg_jobs;
 mod heartbeat;
+mod overlay_click_through;
 mod paths;
 mod rpc_server;
 mod tool_manager;
@@ -25,6 +26,7 @@ use ffmpeg_jobs::{
     get_ffmpeg_job, list_ffmpeg_jobs, spawn_ffmpeg_job, stop_ffmpeg_job, FFMPEG_JOBS,
 };
 use heartbeat::{HeartbeatStatus, HEARTBEAT_MONITOR};
+use overlay_click_through::{set_overlay_click_through, set_overlay_interactive_rects};
 use paths::append_log_file;
 use rpc_server::{RpcServerStatus, RPC_SERVER};
 use tool_manager::{
@@ -248,8 +250,13 @@ fn run_app() {
             launch_managed_tool,
             stop_managed_tool,
             open_managed_tool_dir,
+            set_overlay_click_through,
+            set_overlay_interactive_rects,
         ])
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                overlay_click_through::cleanup_window(window.label());
+            }
             if window.label() != "main" {
                 return;
             }

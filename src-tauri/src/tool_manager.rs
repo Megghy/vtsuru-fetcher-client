@@ -615,6 +615,8 @@ pub fn get_client_capabilities() -> ClientCapabilities {
             "vts_config_read".to_string(),
             "port_probe".to_string(),
             "folder_open".to_string(),
+            "overlay_click_through_hotzone".to_string(),
+            "tray_overlay_controls".to_string(),
         ],
     }
 }
