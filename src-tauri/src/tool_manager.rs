@@ -617,6 +617,8 @@ pub fn builtin_feature_list() -> Vec<String> {
         "folder_open".to_string(),
         "overlay_click_through_hotzone".to_string(),
         "tray_overlay_controls".to_string(),
+        "music_credential_vault".to_string(),
+        "netease_local_music".to_string(),
     ]
 }
 

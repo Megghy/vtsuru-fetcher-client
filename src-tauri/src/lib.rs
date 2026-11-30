@@ -13,9 +13,11 @@ mod ffmpeg_install;
 mod ffmpeg_jobs;
 mod heartbeat;
 mod media_server;
+mod netease_music;
 mod overlay_click_through;
 mod paths;
 mod rpc_server;
+mod secure_store;
 mod tool_manager;
 mod tray;
 
@@ -264,6 +266,18 @@ fn run_app() {
             media_server::host_set_authorized_dirs,
             media_server::host_scan_authorized_dirs,
             media_server::host_resolve_authorized_file_url,
+            secure_store::vault_has_secret,
+            secure_store::vault_delete_secret,
+            netease_music::netease_get_status,
+            netease_music::netease_qr_create,
+            netease_music::netease_qr_check,
+            netease_music::netease_import_cookie,
+            netease_music::netease_logout,
+            netease_music::netease_search,
+            netease_music::netease_playlist,
+            netease_music::netease_user_playlists,
+            netease_music::netease_resolve_audio,
+            netease_music::netease_lyric,
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
