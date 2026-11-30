@@ -12,6 +12,7 @@ mod diagnostics;
 mod ffmpeg_install;
 mod ffmpeg_jobs;
 mod heartbeat;
+mod media_server;
 mod overlay_click_through;
 mod paths;
 mod rpc_server;
@@ -252,6 +253,17 @@ fn run_app() {
             open_managed_tool_dir,
             set_overlay_click_through,
             set_overlay_interactive_rects,
+            media_server::get_media_server_info,
+            media_server::set_local_music_dirs,
+            media_server::scan_local_music_dirs,
+            media_server::resolve_local_audio_url,
+            media_server::register_proxy_stream,
+            media_server::host_http_request,
+            media_server::host_register_proxy,
+            media_server::host_get_authorized_dirs,
+            media_server::host_set_authorized_dirs,
+            media_server::host_scan_authorized_dirs,
+            media_server::host_resolve_authorized_file_url,
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {

@@ -27,7 +27,7 @@ const HTTPS_ONLY_ORIGIN_HOSTS: &[&str] = &["vtsuru.suki.club", "vtsuru.live"];
 // 本地开发与 Tauri 内部源允许 http / https
 const LOCAL_ORIGIN_HOSTS: &[&str] = &["localhost", "127.0.0.1", "tauri.localhost"];
 
-fn is_origin_allowed(origin: &str, allow_empty: bool) -> bool {
+pub(crate) fn is_origin_allowed(origin: &str, allow_empty: bool) -> bool {
     if origin.is_empty() {
         return allow_empty;
     }
@@ -134,6 +134,22 @@ impl RpcServerManager {
                     .route("/media/jobs/:job_id/stdin", get(ffmpeg_stdin_handler))
                     .route("/media/jobs/:job_id/stdout", get(ffmpeg_stdout_handler))
                     .route("/media/jobs/:job_id/stderr", get(ffmpeg_stderr_handler))
+                    .route(
+                        "/media/local-file",
+                        axum::routing::any(crate::media_server::local_file_handler),
+                    )
+                    .route(
+                        "/media/proxy-stream",
+                        axum::routing::any(crate::media_server::proxy_stream_handler),
+                    )
+                    .route(
+                        "/fs/file",
+                        axum::routing::any(crate::media_server::scoped_file_handler),
+                    )
+                    .route(
+                        "/proxy",
+                        axum::routing::any(crate::media_server::proxy_stream_handler),
+                    )
                     .with_state(state);
 
                 let addr = format!("127.0.0.1:{}", RPC_PORT);
@@ -218,7 +234,7 @@ fn cors_headers(origin: &str) -> [(&'static str, HeaderValue); 4] {
         ),
         (
             "access-control-allow-methods",
-            HeaderValue::from_static("GET, OPTIONS"),
+            HeaderValue::from_static("GET, POST, HEAD, OPTIONS"),
         ),
         (
             "access-control-allow-private-network",
@@ -236,6 +252,8 @@ async fn health_handler(headers: HeaderMap) -> impl IntoResponse {
             "name": "vtsuru-fetcher-client",
             "version": env!("CARGO_PKG_VERSION"),
             "rpc": true,
+            "apiLevel": crate::tool_manager::CLIENT_API_LEVEL,
+            "features": crate::tool_manager::builtin_feature_list(),
         })),
     )
 }

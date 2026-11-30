@@ -597,27 +597,37 @@ fn validate_custom_executable_name(path: &Path, allowed_names: &[&str]) -> Resul
     Ok(())
 }
 
+pub const CLIENT_API_LEVEL: u32 = 3;
+
+pub fn builtin_feature_list() -> Vec<String> {
+    vec![
+        "rpc".to_string(),
+        "universal_http".to_string(),
+        "stream_proxy".to_string(),
+        "authorized_fs".to_string(),
+        "dynamic_rpc".to_string(),
+        "global_shortcut".to_string(),
+        "transcription".to_string(),
+        "tool_discovery".to_string(),
+        "tool_launch".to_string(),
+        "obs_config_read".to_string(),
+        "obs_config_write".to_string(),
+        "vts_config_read".to_string(),
+        "port_probe".to_string(),
+        "folder_open".to_string(),
+        "overlay_click_through_hotzone".to_string(),
+        "tray_overlay_controls".to_string(),
+    ]
+}
+
 #[tauri::command]
 pub fn get_client_capabilities() -> ClientCapabilities {
     ClientCapabilities {
         version: env!("CARGO_PKG_VERSION").to_string(),
-        api_level: 2,
+        api_level: CLIENT_API_LEVEL,
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
-        features: vec![
-            "rpc".to_string(),
-            "global_shortcut".to_string(),
-            "transcription".to_string(),
-            "tool_discovery".to_string(),
-            "tool_launch".to_string(),
-            "obs_config_read".to_string(),
-            "obs_config_write".to_string(),
-            "vts_config_read".to_string(),
-            "port_probe".to_string(),
-            "folder_open".to_string(),
-            "overlay_click_through_hotzone".to_string(),
-            "tray_overlay_controls".to_string(),
-        ],
+        features: builtin_feature_list(),
     }
 }
 
