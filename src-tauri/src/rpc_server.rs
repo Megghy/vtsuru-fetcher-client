@@ -21,6 +21,9 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
 pub const RPC_PORT: u16 = 29304;
+const FFMPEG_STDIN_PATH: &str = "/media/jobs/{job_id}/stdin";
+const FFMPEG_STDOUT_PATH: &str = "/media/jobs/{job_id}/stdout";
+const FFMPEG_STDERR_PATH: &str = "/media/jobs/{job_id}/stderr";
 
 // 生产环境仅放行 https 协议的白名单来源
 const HTTPS_ONLY_ORIGIN_HOSTS: &[&str] = &["vtsuru.suki.club", "vtsuru.live"];
@@ -131,9 +134,9 @@ impl RpcServerManager {
                 let app = Router::new()
                     .route("/health", get(health_handler).options(preflight_handler))
                     .route("/rpc", get(ws_handler))
-                    .route("/media/jobs/:job_id/stdin", get(ffmpeg_stdin_handler))
-                    .route("/media/jobs/:job_id/stdout", get(ffmpeg_stdout_handler))
-                    .route("/media/jobs/:job_id/stderr", get(ffmpeg_stderr_handler))
+                    .route(FFMPEG_STDIN_PATH, get(ffmpeg_stdin_handler))
+                    .route(FFMPEG_STDOUT_PATH, get(ffmpeg_stdout_handler))
+                    .route(FFMPEG_STDERR_PATH, get(ffmpeg_stderr_handler))
                     .route(
                         "/media/local-file",
                         axum::routing::any(crate::media_server::local_file_handler),
@@ -164,7 +167,8 @@ impl RpcServerManager {
                         }
                     }
                     Err(e) => {
-                        let msg = format!("端口 {} 绑定失败（可能被其他程序占用）: {}", RPC_PORT, e);
+                        let msg =
+                            format!("端口 {} 绑定失败（可能被其他程序占用）: {}", RPC_PORT, e);
                         log::error!("[RPC] {msg}");
                         *last_error_arc.lock() = Some(msg);
                         *running_arc.lock() = false;
@@ -410,7 +414,15 @@ lazy_static::lazy_static! {
 
 #[cfg(test)]
 mod tests {
-    use super::is_origin_allowed;
+    use super::*;
+
+    #[test]
+    fn constructs_router_with_parameterized_ffmpeg_routes() {
+        let _: Router = Router::new()
+            .route(FFMPEG_STDIN_PATH, get(|| async { StatusCode::OK }))
+            .route(FFMPEG_STDOUT_PATH, get(|| async { StatusCode::OK }))
+            .route(FFMPEG_STDERR_PATH, get(|| async { StatusCode::OK }));
+    }
 
     #[test]
     fn enforces_origin_policy() {
