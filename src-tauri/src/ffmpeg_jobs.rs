@@ -1,4 +1,5 @@
 use crate::ffmpeg_install::FFMPEG_INSTALL;
+use crate::rpc_server::RPC_PORT;
 use lazy_static::lazy_static;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,7 @@ use tokio::time::{sleep, Duration};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-const MEDIA_WS_BASE: &str = "ws://127.0.0.1:29304/media/jobs";
+const COMPLETED_JOB_RETENTION_SECONDS: i64 = 5 * 60;
 
 lazy_static! {
     pub static ref FFMPEG_JOBS: FfmpegJobManager = FfmpegJobManager::new();
@@ -97,9 +98,7 @@ impl FfmpegJobManager {
             return Err("FFmpeg 参数包含空字符".to_string());
         }
 
-        self.jobs
-            .write()
-            .retain(|_, job| job.status.read().state == FfmpegJobState::Running);
+        self.prune_expired(chrono::Utc::now().timestamp());
 
         let stdin_mode = request.stdin;
         let stdout_mode = request.stdout;
@@ -122,55 +121,21 @@ impl FfmpegJobManager {
         }));
         let cancel = CancellationToken::new();
 
-        let stdin = if stdin_mode == PipeMode::Pipe {
-            let mut child_stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| "FFmpeg stdin 不可用".to_string())?;
-            let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16);
-            let task_cancel = cancel.clone();
-            tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        _ = task_cancel.cancelled() => break,
-                        chunk = rx.recv() => {
-                            let Some(chunk) = chunk else { break };
-                            if child_stdin.write_all(&chunk).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
-            Some(tx)
-        } else {
-            None
-        };
-
-        let stdout = if stdout_mode == PipeMode::Pipe {
-            let child_stdout = child
-                .stdout
-                .take()
-                .ok_or_else(|| "FFmpeg stdout 不可用".to_string())?;
+        let stdin = child
+            .stdin
+            .take()
+            .map(|pipe| pipe_stdin(pipe, cancel.clone()));
+        let stdout = child.stdout.take().map(|pipe| {
             let (tx, rx) = mpsc::channel(16);
-            tokio::spawn(read_binary_stream(child_stdout, tx));
-            Some(rx)
-        } else {
-            None
-        };
-
+            tokio::spawn(read_binary_stream(pipe, tx));
+            rx
+        });
         let last_stderr = Arc::new(RwLock::new(None));
-        let stderr = if stderr_mode == PipeMode::Pipe {
-            let child_stderr = child
-                .stderr
-                .take()
-                .ok_or_else(|| "FFmpeg stderr 不可用".to_string())?;
+        let stderr = child.stderr.take().map(|pipe| {
             let (tx, rx) = mpsc::channel(256);
-            tokio::spawn(read_text_stream(child_stderr, tx, last_stderr.clone()));
-            Some(rx)
-        } else {
-            None
-        };
+            tokio::spawn(read_text_stream(pipe, tx, last_stderr.clone()));
+            rx
+        });
 
         let job = Arc::new(FfmpegJob {
             token: token.clone(),
@@ -182,27 +147,13 @@ impl FfmpegJobManager {
         });
         self.jobs.write().insert(id.clone(), job);
 
-        let task_status = status.clone();
-        tokio::spawn(async move {
-            let stopped = tokio::select! {
-                _ = cancel.cancelled() => {
-                    let _ = child.start_kill();
-                    true
-                }
-                result = child.wait() => {
-                    finish_status(&task_status, result, false, &last_stderr);
-                    return;
-                }
-            };
-            let result = child.wait().await;
-            finish_status(&task_status, result, stopped, &last_stderr);
-        });
+        tokio::spawn(monitor_child(child, cancel, status.clone(), last_stderr));
 
         let job_status = status.read().clone();
         Ok(SpawnFfmpegJobResponse {
             job: job_status,
             token,
-            ws_base_url: format!("{MEDIA_WS_BASE}/{id}"),
+            ws_base_url: format!("ws://127.0.0.1:{RPC_PORT}/media/jobs/{id}"),
             has_stdin: stdin_mode == PipeMode::Pipe,
             has_stdout: stdout_mode == PipeMode::Pipe,
             has_stderr: stderr_mode == PipeMode::Pipe,
@@ -264,6 +215,14 @@ impl FfmpegJobManager {
             .ok_or_else(|| "FFmpeg stderr 管道不存在或已被连接".to_string())
     }
 
+    fn prune_expired(&self, now: i64) {
+        // A later invocation can still be polling status or attaching to a finished job's pipe.
+        let cutoff = now - COMPLETED_JOB_RETENTION_SECONDS;
+        self.jobs
+            .write()
+            .retain(|_, job| job.status.read().ended_at.is_none_or(|end| end > cutoff));
+    }
+
     fn job(&self, id: &str) -> Result<Arc<FfmpegJob>, String> {
         self.jobs
             .read()
@@ -279,6 +238,44 @@ impl FfmpegJobManager {
         }
         Ok(job)
     }
+}
+
+fn pipe_stdin(
+    mut pipe: tokio::process::ChildStdin,
+    cancel: CancellationToken,
+) -> mpsc::Sender<Vec<u8>> {
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                chunk = rx.recv() => {
+                    let Some(chunk) = chunk else { break };
+                    if pipe.write_all(&chunk).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    tx
+}
+
+async fn monitor_child(
+    mut child: tokio::process::Child,
+    cancel: CancellationToken,
+    status: Arc<RwLock<FfmpegJobStatus>>,
+    last_stderr: Arc<RwLock<Option<String>>>,
+) {
+    let (result, stopped) = tokio::select! {
+        _ = cancel.cancelled() => {
+            let _ = child.start_kill();
+            (child.wait().await, true)
+        }
+        result = child.wait() => (result, false),
+    };
+    cancel.cancel();
+    finish_status(&status, result, stopped, &last_stderr);
 }
 
 fn create_command(
@@ -383,4 +380,67 @@ pub fn get_ffmpeg_job(id: String) -> Result<FfmpegJobStatus, String> {
 #[tauri::command]
 pub fn list_ffmpeg_jobs() -> Vec<FfmpegJobStatus> {
     FFMPEG_JOBS.list()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::timeout;
+
+    fn tone_request(stdout: PipeMode) -> SpawnFfmpegJobRequest {
+        SpawnFfmpegJobRequest {
+            label: Some("native-media-test".into()),
+            args: [
+                "-hide_banner",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=16000",
+                "-t",
+                "0.5",
+                "-ac",
+                "1",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            stdin: PipeMode::Null,
+            stdout,
+            stderr: PipeMode::Pipe,
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local FFmpeg installation"]
+    async fn completed_job_retains_status_and_output_when_another_job_starts() {
+        let manager = FfmpegJobManager::new();
+        let first = manager.spawn(tone_request(PipeMode::Pipe)).await.unwrap();
+        timeout(Duration::from_secs(10), async {
+            while manager.get(&first.job.id).unwrap().state == FfmpegJobState::Running {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("FFmpeg tone generation should finish");
+        let second = manager.spawn(tone_request(PipeMode::Null)).await.unwrap();
+        let status = manager.get(&first.job.id).unwrap();
+        assert_eq!(status.exit_code, Some(0));
+        let mut output = manager.take_stdout(&first.job.id, &first.token).unwrap();
+        let samples = timeout(Duration::from_secs(10), async {
+            let mut samples = Vec::new();
+            while let Some(chunk) = output.recv().await {
+                samples.extend(chunk);
+            }
+            samples
+        })
+        .await
+        .expect("FFmpeg stdout should reach EOF");
+        assert_eq!(samples.len(), 16_000);
+        assert!(samples.iter().any(|sample| *sample != 0));
+        manager.stop(&second.job.id).await.unwrap();
+        manager.prune_expired(status.ended_at.unwrap() + COMPLETED_JOB_RETENTION_SECONDS);
+        assert!(manager.get(&first.job.id).is_err());
+    }
 }
