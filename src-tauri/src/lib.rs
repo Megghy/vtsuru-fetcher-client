@@ -305,6 +305,8 @@ fn run_app() {
             if let Err(err) = setup_native_tray(app.handle()) {
                 log::error!("[Tray] 创建系统托盘失败: {err}");
             }
+            #[cfg(windows)]
+            setup_webview_microphone_permission(app.handle());
             HEARTBEAT_MONITOR.start_monitoring(app.handle().clone());
             RPC_SERVER.start(app.handle().clone());
             Ok(())
@@ -331,4 +333,84 @@ fn run_app() {
                 api.prevent_exit();
             }
         });
+}
+
+fn is_trusted_microphone_origin(uri: &str) -> bool {
+    let Ok(parsed) = tauri::Url::parse(uri) else {
+        return false;
+    };
+    let scheme = parsed.scheme();
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    match host {
+        "vtsuru.suki.club" | "vtsuru.live" => scheme == "https",
+        "localhost" | "127.0.0.1" | "tauri.localhost" => scheme == "http" || scheme == "https",
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn setup_webview_microphone_permission(app: &tauri::AppHandle) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2PermissionRequestedEventArgs2, COREWEBVIEW2_PERMISSION_KIND,
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    };
+    use webview2_com::{take_pwstr, PermissionRequestedEventHandler};
+    use windows::core::{Interface, PWSTR};
+
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if let Err(err) = window.with_webview(|webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            log::warn!("[Permissions] 获取 CoreWebView2 失败，跳过麦克风权限自动放行");
+            return;
+        };
+        let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
+            if let Some(args) = args {
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                if args.PermissionKind(&mut kind).is_ok()
+                    && kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                {
+                    let mut uri_ptr = PWSTR::null();
+                    if args.Uri(&mut uri_ptr).is_ok() {
+                        let uri = take_pwstr(uri_ptr);
+                        if is_trusted_microphone_origin(&uri) {
+                            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                            if let Ok(args2) = args.cast::<ICoreWebView2PermissionRequestedEventArgs2>() {
+                                let _ = args2.SetHandled(true);
+                            }
+                            log::info!("[Permissions] 已自动放行麦克风权限: {uri}");
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        if let Err(err) = core.add_PermissionRequested(&handler, &mut token) {
+            log::warn!("[Permissions] 注册 WebView2 PermissionRequested 失败: {err}");
+        }
+    }) {
+        log::warn!("[Permissions] 配置 WebView2 麦克风权限失败: {err}");
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::is_trusted_microphone_origin;
+
+    #[test]
+    fn allows_only_trusted_origins_for_microphone_auto_grant() {
+        assert!(is_trusted_microphone_origin("https://vtsuru.suki.club/client/transcription"));
+        assert!(is_trusted_microphone_origin("https://vtsuru.live/client/transcription"));
+        assert!(is_trusted_microphone_origin("http://localhost:5100/client/transcription"));
+        assert!(is_trusted_microphone_origin("http://127.0.0.1:5100/client/transcription"));
+        assert!(is_trusted_microphone_origin("http://tauri.localhost/"));
+        assert!(!is_trusted_microphone_origin("http://vtsuru.suki.club/client"));
+        assert!(!is_trusted_microphone_origin("https://evil.example.com/"));
+        assert!(!is_trusted_microphone_origin("https://vtsuru.suki.club.evil.com/"));
+        assert!(!is_trusted_microphone_origin("not-a-url"));
+    }
 }

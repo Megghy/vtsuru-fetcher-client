@@ -5673,7 +5673,7 @@ dependencies = [
 
 [[package]]
 name = "vtsuru-fetcher-client"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "aes",
  "axum",
@@ -5715,6 +5715,8 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+ "webview2-com",
+ "windows",
  "windows-sys 0.59.0",
  "winreg",
 ]
