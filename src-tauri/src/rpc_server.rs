@@ -1,6 +1,6 @@
 // 开放 RPC 中继服务 (HTTP /health + WebSocket /rpc)
 //
-// 仅做哑管道中继: 绑定 127.0.0.1:29304，把 WS 连接生命周期和消息转发给主 webview，
+// 仅做哑管道中继: 绑定 127.0.0.1:19304，把 WS 连接生命周期和消息转发给主 webview，
 // 真正的 birpc 方法注册和权限控制都在前端 useFetcherRpcServer.ts 中完成。
 
 use crate::ffmpeg_jobs::FFMPEG_JOBS;
@@ -20,7 +20,7 @@ use std::thread;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
-pub const RPC_PORT: u16 = 29304;
+pub const RPC_PORT: u16 = 19304;
 const FFMPEG_STDIN_PATH: &str = "/media/jobs/{job_id}/stdin";
 const FFMPEG_STDOUT_PATH: &str = "/media/jobs/{job_id}/stdout";
 const FFMPEG_STDERR_PATH: &str = "/media/jobs/{job_id}/stderr";

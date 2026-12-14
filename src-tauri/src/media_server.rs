@@ -1170,7 +1170,7 @@ mod tests {
     fn validates_external_http_urls_against_ssrf() {
         assert!(validate_external_http_url("https://api.bilibili.com/x/web-interface").is_ok());
         assert!(validate_external_http_url("http://5sing.kugou.com/song.mp3").is_ok());
-        assert!(validate_external_http_url("http://127.0.0.1:29304/health").is_err());
+        assert!(validate_external_http_url("http://127.0.0.1:19304/health").is_err());
         assert!(validate_external_http_url("http://localhost:5100").is_err());
         assert!(validate_external_http_url("http://10.10.0.1/internal").is_err());
         assert!(validate_external_http_url("http://192.168.1.10/").is_err());
