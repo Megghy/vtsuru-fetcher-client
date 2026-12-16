@@ -18,6 +18,7 @@ mod overlay_click_through;
 mod paths;
 mod rpc_server;
 mod secure_store;
+mod audio;
 mod tool_manager;
 mod tray;
 
@@ -84,6 +85,7 @@ static CLOSE_MAIN_WINDOW_TO_EXIT: AtomicBool = AtomicBool::new(false);
 static IS_EXITING: AtomicBool = AtomicBool::new(false);
 
 pub(crate) async fn quit_app_internal(app: tauri::AppHandle) {
+    audio::stop_mixer_sync();
     if IS_EXITING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -224,6 +226,21 @@ fn run_app() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            audio::audio_list_devices,
+            audio::audio_list_sessions,
+            audio::audio_set_session_volume,
+            audio::audio_set_session_mute,
+            audio::audio_set_device_volume,
+            audio::audio_set_device_mute,
+            audio::audio_set_default_device,
+            audio::audio_get_vbcable_diagnostics,
+            audio::audio_get_app_routes,
+            audio::audio_set_app_output,
+            audio::audio_open_system_sound_settings,
+            audio::audio_mix_start,
+            audio::audio_mix_update,
+            audio::audio_mix_stop,
+            audio::audio_mix_status,
             get_memory_info,
             quit_app,
             set_close_window_action,

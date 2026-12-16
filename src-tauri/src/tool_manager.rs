@@ -597,7 +597,7 @@ fn validate_custom_executable_name(path: &Path, allowed_names: &[&str]) -> Resul
     Ok(())
 }
 
-pub const CLIENT_API_LEVEL: u32 = 3;
+pub const CLIENT_API_LEVEL: u32 = 4;
 
 pub fn builtin_feature_list() -> Vec<String> {
     vec![
@@ -619,6 +619,10 @@ pub fn builtin_feature_list() -> Vec<String> {
         "tray_overlay_controls".to_string(),
         "music_credential_vault".to_string(),
         "netease_local_music".to_string(),
+        #[cfg(target_os = "windows")]
+        "audio_session".to_string(),
+        #[cfg(target_os = "windows")]
+        "audio_bridge".to_string(),
     ]
 }
 
