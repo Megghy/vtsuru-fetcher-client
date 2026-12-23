@@ -309,6 +309,22 @@ fn clear_credential() -> Result<(), String> {
     Ok(())
 }
 
+fn redact_csrf_query(text: &str) -> String {
+    const KEY: &str = "csrf_token=";
+    let mut out = text.to_string();
+    let mut search_from = 0;
+    while let Some(rel) = out[search_from..].to_ascii_lowercase().find(KEY) {
+        let start = search_from + rel + KEY.len();
+        let end = out[start..]
+            .find(|c: char| matches!(c, '&' | '#' | '"' | '\'' | ')' | ']' | '}' | ' ' | '\t' | '\r' | '\n'))
+            .map(|offset| start + offset)
+            .unwrap_or(out.len());
+        out.replace_range(start..end, "[REDACTED]");
+        search_from = start + "[REDACTED]".len();
+    }
+    out
+}
+
 async fn post_weapi(
     weapi_path: &str,
     mut payload: Value,
@@ -346,7 +362,7 @@ async fn post_weapi(
         .form(&[("params", params), ("encSecKey", enc_sec_key)])
         .send()
         .await
-        .map_err(|e| format!("网易云请求失败: {e}"))?;
+        .map_err(|e| format!("网易云请求失败: {}", redact_csrf_query(&e.to_string())))?;
 
     let status = resp.status();
     let resp_headers = resp.headers().clone();
@@ -1084,6 +1100,14 @@ mod tests {
         assert!(bare.csrf.is_empty());
 
         assert!(parse_netease_cookie("foo=bar").is_err());
+    }
+
+    #[test]
+    fn redacts_csrf_token_from_error_text() {
+        let err = "error sending request for url (https://music.163.com/weapi/test?csrf_token=secret123&foo=1)";
+        let safe = redact_csrf_query(err);
+        assert!(!safe.contains("secret123"));
+        assert!(safe.contains("csrf_token=[REDACTED]&foo=1"));
     }
 
     #[tokio::test]

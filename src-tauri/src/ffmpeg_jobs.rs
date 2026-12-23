@@ -233,11 +233,25 @@ impl FfmpegJobManager {
 
     fn authorized_job(&self, id: &str, token: &str) -> Result<Arc<FfmpegJob>, String> {
         let job = self.job(id)?;
-        if job.token != token {
+        if !constant_time_eq(&job.token, token) {
             return Err("FFmpeg 任务凭据无效".to_string());
         }
         Ok(job)
     }
+}
+
+/// 常量时间字符串比对，避免凭据校验产生时序侧信道
+pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let max_len = ab.len().max(bb.len());
+    let mut diff = ab.len() ^ bb.len();
+    for i in 0..max_len {
+        let x = ab.get(i).copied().unwrap_or(0);
+        let y = bb.get(i).copied().unwrap_or(0);
+        diff |= (x ^ y) as usize;
+    }
+    diff == 0
 }
 
 fn pipe_stdin(
@@ -442,5 +456,14 @@ mod tests {
         manager.stop(&second.job.id).await.unwrap();
         manager.prune_expired(status.ended_at.unwrap() + COMPLETED_JOB_RETENTION_SECONDS);
         assert!(manager.get(&first.job.id).is_err());
+    }
+
+    #[test]
+    fn constant_time_eq_compares_accurately() {
+        assert!(constant_time_eq("abc-123", "abc-123"));
+        assert!(constant_time_eq("", ""));
+        assert!(!constant_time_eq("abc-123", "abc-124"));
+        assert!(!constant_time_eq("abc-123", "abc-12"));
+        assert!(!constant_time_eq("abc", "abcdef"));
     }
 }

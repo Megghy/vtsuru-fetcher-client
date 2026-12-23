@@ -225,6 +225,7 @@ fn run_app() {
         ))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(build_navigation_guard_plugin())
         .invoke_handler(tauri::generate_handler![
             audio::audio_list_devices,
             audio::audio_list_sessions,
@@ -352,6 +353,78 @@ fn run_app() {
         });
 }
 
+fn is_allowed_client_route(path: &str) -> bool {
+    const ALLOWED_PREFIXES: &[&str] = &["/client", "/danmaku-window", "/gift-window"];
+    ALLOWED_PREFIXES
+        .iter()
+        .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
+}
+
+fn is_allowed_webview_navigation_with_mode(url: &tauri::Url, is_debug: bool) -> bool {
+    let scheme = url.scheme();
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host_lower = host.to_ascii_lowercase();
+    let port = url.port();
+    let path = url.path();
+
+    if scheme == "tauri" && host_lower == "localhost" {
+        return true;
+    }
+    if (scheme == "http" || scheme == "https") && host_lower == "tauri.localhost" {
+        return true;
+    }
+    if scheme == "https"
+        && matches!(host_lower.as_str(), "vtsuru.suki.club" | "vtsuru.live")
+        && (port.is_none() || port == Some(443))
+    {
+        return is_allowed_client_route(path);
+    }
+    if is_debug
+        && scheme == "http"
+        && matches!(host_lower.as_str(), "localhost" | "127.0.0.1")
+        && port == Some(5100)
+    {
+        return is_allowed_client_route(path);
+    }
+    false
+}
+
+fn is_allowed_webview_navigation(url: &tauri::Url) -> bool {
+    is_allowed_webview_navigation_with_mode(url, cfg!(debug_assertions))
+}
+
+fn sanitize_url_for_log(uri: &str) -> String {
+    let Ok(parsed) = tauri::Url::parse(uri) else {
+        return "<invalid-url>".to_string();
+    };
+    let origin = parsed.origin().ascii_serialization();
+    if origin == "null" {
+        return format!("{}://{}", parsed.scheme(), parsed.path());
+    }
+    format!("{origin}{}", parsed.path())
+}
+
+fn build_navigation_guard_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("navigation-guard")
+        .on_navigation(|webview, url| {
+            if is_allowed_webview_navigation(url) {
+                return true;
+            }
+            let safe_target = sanitize_url_for_log(url.as_str());
+            log::warn!("[Navigation] 已拦截非客户端路由导航: {safe_target}");
+            if matches!(url.scheme(), "http" | "https") {
+                use tauri_plugin_opener::OpenerExt;
+                if let Err(err) = webview.app_handle().opener().open_url(url.as_str(), None::<&str>) {
+                    log::warn!("[Navigation] 调用系统浏览器打开外链失败 ({safe_target}): {err}");
+                }
+            }
+            false
+        })
+        .build()
+}
+
 fn is_trusted_microphone_origin(uri: &str) -> bool {
     let Ok(parsed) = tauri::Url::parse(uri) else {
         return false;
@@ -398,7 +471,10 @@ fn setup_webview_microphone_permission(app: &tauri::AppHandle) {
                             if let Ok(args2) = args.cast::<ICoreWebView2PermissionRequestedEventArgs2>() {
                                 let _ = args2.SetHandled(true);
                             }
-                            log::info!("[Permissions] 已自动放行麦克风权限: {uri}");
+                            log::info!(
+                                "[Permissions] 已自动放行麦克风权限: {}",
+                                sanitize_url_for_log(&uri)
+                            );
                         }
                     }
                 }
@@ -416,7 +492,10 @@ fn setup_webview_microphone_permission(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod permission_tests {
-    use super::is_trusted_microphone_origin;
+    use super::{
+        is_allowed_webview_navigation_with_mode, is_trusted_microphone_origin, sanitize_url_for_log,
+    };
+    use tauri::Url;
 
     #[test]
     fn allows_only_trusted_origins_for_microphone_auto_grant() {
@@ -429,5 +508,93 @@ mod permission_tests {
         assert!(!is_trusted_microphone_origin("https://evil.example.com/"));
         assert!(!is_trusted_microphone_origin("https://vtsuru.suki.club.evil.com/"));
         assert!(!is_trusted_microphone_origin("not-a-url"));
+    }
+
+    #[test]
+    fn enforces_webview_navigation_whitelist() {
+        let parse = |s: &str| Url::parse(s).unwrap();
+
+        assert!(is_allowed_webview_navigation_with_mode(
+            &parse("https://vtsuru.suki.club/client"),
+            false
+        ));
+        assert!(is_allowed_webview_navigation_with_mode(
+            &parse("https://vtsuru.suki.club/client/settings?tab=audio"),
+            false
+        ));
+        assert!(is_allowed_webview_navigation_with_mode(
+            &parse("https://vtsuru.live/client/"),
+            false
+        ));
+        assert!(is_allowed_webview_navigation_with_mode(
+            &parse("https://vtsuru.suki.club/danmaku-window"),
+            false
+        ));
+        assert!(is_allowed_webview_navigation_with_mode(
+            &parse("https://vtsuru.live/gift-window?compact=1"),
+            false
+        ));
+        assert!(is_allowed_webview_navigation_with_mode(
+            &parse("tauri://localhost/index.html"),
+            false
+        ));
+        assert!(is_allowed_webview_navigation_with_mode(
+            &parse("http://tauri.localhost/"),
+            false
+        ));
+        assert!(is_allowed_webview_navigation_with_mode(
+            &parse("https://tauri.localhost/"),
+            false
+        ));
+
+        // 拒绝主站公开页、前缀伪造、明文主站与第三方网站
+        assert!(!is_allowed_webview_navigation_with_mode(
+            &parse("https://vtsuru.suki.club/@someone"),
+            false
+        ));
+        assert!(!is_allowed_webview_navigation_with_mode(
+            &parse("https://vtsuru.live/client-evil"),
+            false
+        ));
+        assert!(!is_allowed_webview_navigation_with_mode(
+            &parse("http://vtsuru.suki.club/client"),
+            false
+        ));
+        assert!(!is_allowed_webview_navigation_with_mode(
+            &parse("https://evil.example.com/client"),
+            false
+        ));
+        assert!(!is_allowed_webview_navigation_with_mode(
+            &parse("https://vtsuru.suki.club:8443/client"),
+            false
+        ));
+        assert!(!is_allowed_webview_navigation_with_mode(
+            &parse("http://localhost:5100/client"),
+            false
+        ));
+        assert!(is_allowed_webview_navigation_with_mode(
+            &parse("http://localhost:5100/client"),
+            true
+        ));
+        assert!(is_allowed_webview_navigation_with_mode(
+            &parse("http://127.0.0.1:5100/danmaku-window"),
+            true
+        ));
+        assert!(!is_allowed_webview_navigation_with_mode(
+            &parse("http://localhost:5100/@someone"),
+            true
+        ));
+    }
+
+    #[test]
+    fn strips_query_and_fragment_for_logs() {
+        assert_eq!(
+            sanitize_url_for_log("https://vtsuru.suki.club/client?token=secret#frag"),
+            "https://vtsuru.suki.club/client"
+        );
+        assert_eq!(
+            sanitize_url_for_log("http://localhost:5100/client/audio?access_token=abc"),
+            "http://localhost:5100/client/audio"
+        );
     }
 }

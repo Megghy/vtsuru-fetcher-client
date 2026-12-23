@@ -3,9 +3,7 @@
   "identifier": "default",
   "description": "Capability for the main window",
   "windows": [
-    "main",
-    "danmaku-window",
-    "gift-window"
+    "main"
   ],
   "permissions": [
     "core:app:allow-default-window-icon",

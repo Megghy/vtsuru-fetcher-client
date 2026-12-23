@@ -5,9 +5,10 @@
 
 use crate::ffmpeg_jobs::FFMPEG_JOBS;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use axum::response::IntoResponse;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use futures::{SinkExt, StreamExt};
@@ -27,10 +28,41 @@ const FFMPEG_STDERR_PATH: &str = "/media/jobs/{job_id}/stderr";
 
 // 生产环境仅放行 https 协议的白名单来源
 const HTTPS_ONLY_ORIGIN_HOSTS: &[&str] = &["vtsuru.suki.club", "vtsuru.live"];
-// 本地开发与 Tauri 内部源允许 http / https
-const LOCAL_ORIGIN_HOSTS: &[&str] = &["localhost", "127.0.0.1", "tauri.localhost"];
+// Tauri 内部源允许 http / https
+const TAURI_ORIGIN_HOSTS: &[&str] = &["tauri.localhost"];
+// 本地回环开发源：Release 下仅允许 dev 端口 5100
+const LOOPBACK_ORIGIN_HOSTS: &[&str] = &["localhost", "127.0.0.1"];
+const DEV_ORIGIN_PORT: u16 = 5100;
 
-pub(crate) fn is_origin_allowed(origin: &str, allow_empty: bool) -> bool {
+fn parse_authority(authority: &str) -> Option<(String, Option<u16>)> {
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('[')
+        || authority.contains(']')
+        || authority.contains('\\')
+        || authority.bytes().any(|b| b.is_ascii_whitespace())
+    {
+        return None;
+    }
+    if let Some((host, port_str)) = authority.split_once(':') {
+        if host.is_empty()
+            || port_str.is_empty()
+            || port_str.contains(':')
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let port = port_str.parse::<u16>().ok()?;
+        if port == 0 {
+            return None;
+        }
+        Some((host.to_ascii_lowercase(), Some(port)))
+    } else {
+        Some((authority.to_ascii_lowercase(), None))
+    }
+}
+
+fn is_origin_allowed_with_mode(origin: &str, allow_empty: bool, is_debug: bool) -> bool {
     if origin.is_empty() {
         return allow_empty;
     }
@@ -40,16 +72,47 @@ pub(crate) fn is_origin_allowed(origin: &str, allow_empty: bool) -> bool {
     if scheme != "http" && scheme != "https" {
         return false;
     }
-    let authority = rest.split('/').next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
+    if rest.contains('/') || rest.contains('?') || rest.contains('#') {
         return false;
     }
-    let host = authority.split(':').next().unwrap_or("");
+    let Some((host, port)) = parse_authority(rest) else {
+        return false;
+    };
 
-    if LOCAL_ORIGIN_HOSTS.contains(&host) {
+    if TAURI_ORIGIN_HOSTS.contains(&host.as_str()) {
         return true;
     }
-    scheme == "https" && HTTPS_ONLY_ORIGIN_HOSTS.contains(&host)
+    if LOOPBACK_ORIGIN_HOSTS.contains(&host.as_str()) {
+        return if is_debug {
+            true
+        } else {
+            port == Some(DEV_ORIGIN_PORT)
+        };
+    }
+    scheme == "https"
+        && HTTPS_ONLY_ORIGIN_HOSTS.contains(&host.as_str())
+        && (port.is_none() || port == Some(443))
+}
+
+pub(crate) fn is_origin_allowed(origin: &str, allow_empty: bool) -> bool {
+    is_origin_allowed_with_mode(origin, allow_empty, cfg!(debug_assertions))
+}
+
+pub(crate) fn is_loopback_host_header(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let Some((host, port)) = parse_authority(raw) else {
+        return false;
+    };
+    LOOPBACK_ORIGIN_HOSTS.contains(&host.as_str()) && port == Some(RPC_PORT)
+}
+
+async fn enforce_loopback_host(req: Request, next: Next) -> Response {
+    if !is_loopback_host_header(req.headers()) {
+        return (StatusCode::FORBIDDEN, "invalid host").into_response();
+    }
+    next.run(req).await
 }
 
 #[derive(Clone, Serialize)]
@@ -139,20 +202,25 @@ impl RpcServerManager {
                     .route(FFMPEG_STDERR_PATH, get(ffmpeg_stderr_handler))
                     .route(
                         "/media/local-file",
-                        axum::routing::any(crate::media_server::local_file_handler),
+                        get(crate::media_server::local_file_handler)
+                            .options(crate::media_server::local_file_handler),
                     )
                     .route(
                         "/media/proxy-stream",
-                        axum::routing::any(crate::media_server::proxy_stream_handler),
+                        get(crate::media_server::proxy_stream_handler)
+                            .options(crate::media_server::proxy_stream_handler),
                     )
                     .route(
                         "/fs/file",
-                        axum::routing::any(crate::media_server::scoped_file_handler),
+                        get(crate::media_server::scoped_file_handler)
+                            .options(crate::media_server::scoped_file_handler),
                     )
                     .route(
                         "/proxy",
-                        axum::routing::any(crate::media_server::proxy_stream_handler),
+                        get(crate::media_server::proxy_stream_handler)
+                            .options(crate::media_server::proxy_stream_handler),
                     )
+                    .layer(middleware::from_fn(enforce_loopback_host))
                     .with_state(state);
 
                 let addr = format!("127.0.0.1:{}", RPC_PORT);
@@ -225,27 +293,23 @@ impl AppState {
     }
 }
 
-fn cors_headers(origin: &str) -> [(&'static str, HeaderValue); 4] {
-    let allow_origin = if is_origin_allowed(origin, false) {
-        origin
-    } else {
-        ""
-    };
-    [
-        (
-            "access-control-allow-origin",
-            HeaderValue::from_str(allow_origin).unwrap_or(HeaderValue::from_static("")),
-        ),
-        (
-            "access-control-allow-methods",
-            HeaderValue::from_static("GET, POST, HEAD, OPTIONS"),
-        ),
-        (
-            "access-control-allow-private-network",
-            HeaderValue::from_static("true"),
-        ),
-        ("vary", HeaderValue::from_static("Origin")),
-    ]
+fn cors_headers(origin: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    if is_origin_allowed(origin, false) {
+        if let Ok(v) = HeaderValue::from_str(origin) {
+            headers.insert("access-control-allow-origin", v);
+            headers.insert(
+                "access-control-allow-private-network",
+                HeaderValue::from_static("true"),
+            );
+        }
+    }
+    headers.insert(
+        "access-control-allow-methods",
+        HeaderValue::from_static("GET, POST, HEAD, OPTIONS"),
+    );
+    headers.insert("vary", HeaderValue::from_static("Origin"));
+    headers
 }
 
 async fn health_handler(headers: HeaderMap) -> impl IntoResponse {
@@ -428,13 +492,47 @@ mod tests {
     fn enforces_origin_policy() {
         assert!(is_origin_allowed("https://vtsuru.suki.club", false));
         assert!(is_origin_allowed("https://vtsuru.live", false));
+        assert!(is_origin_allowed("https://vtsuru.live:443", false));
         assert!(!is_origin_allowed("http://vtsuru.live", false));
+        assert!(!is_origin_allowed("http://vtsuru.suki.club", false));
+        assert!(!is_origin_allowed("https://vtsuru.live:8443", false));
         assert!(!is_origin_allowed("https://vtsuru.live.evil.com", false));
         assert!(!is_origin_allowed("https://evil.com@vtsuru.live", false));
-        assert!(is_origin_allowed("http://localhost:5100", false));
-        assert!(is_origin_allowed("http://127.0.0.1:5100", false));
-        assert!(is_origin_allowed("https://tauri.localhost", false));
+        assert!(!is_origin_allowed("https://vtsuru.live:abc", false));
+        assert!(!is_origin_allowed("https://vtsuru.live:99999", false));
+        assert!(!is_origin_allowed("https://vtsuru.live:", false));
+        assert!(!is_origin_allowed("https://vtsuru.live:443/path", false));
+        assert!(!is_origin_allowed("http://localhost:5100:80", false));
+        assert!(!is_origin_allowed("http://localhost:0", false));
+        assert!(is_origin_allowed_with_mode("http://localhost:5100", false, false));
+        assert!(is_origin_allowed_with_mode("http://127.0.0.1:5100", false, false));
+        assert!(!is_origin_allowed_with_mode("http://localhost:8080", false, false));
+        assert!(!is_origin_allowed_with_mode("http://127.0.0.1", false, false));
+        assert!(is_origin_allowed_with_mode("http://localhost:8080", false, true));
+        assert!(is_origin_allowed_with_mode("https://tauri.localhost", false, false));
+        assert!(is_origin_allowed_with_mode("http://tauri.localhost", false, false));
         assert!(!is_origin_allowed("", false));
         assert!(is_origin_allowed("", true));
+    }
+
+    #[test]
+    fn enforces_loopback_host_header() {
+        let mut ok_ip = HeaderMap::new();
+        ok_ip.insert(header::HOST, HeaderValue::from_static("127.0.0.1:19304"));
+        assert!(is_loopback_host_header(&ok_ip));
+
+        let mut ok_name = HeaderMap::new();
+        ok_name.insert(header::HOST, HeaderValue::from_static("localhost:19304"));
+        assert!(is_loopback_host_header(&ok_name));
+
+        let mut wrong_port = HeaderMap::new();
+        wrong_port.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8080"));
+        assert!(!is_loopback_host_header(&wrong_port));
+
+        let mut rebind = HeaderMap::new();
+        rebind.insert(header::HOST, HeaderValue::from_static("evil.example.com:19304"));
+        assert!(!is_loopback_host_header(&rebind));
+
+        assert!(!is_loopback_host_header(&HeaderMap::new()));
     }
 }

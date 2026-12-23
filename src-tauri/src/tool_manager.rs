@@ -934,6 +934,7 @@ pub fn open_managed_tool_dir(
                 steam.as_deref(),
             )
             .ok_or_else(|| "未检测到 VTube Studio 安装目录".to_string())?;
+            validate_custom_executable_name(&exe, &["vtube studio.exe", "vtube studio"])?;
             let root = exe
                 .parent()
                 .ok_or_else(|| "无法解析 VTube Studio 根目录".to_string())?;
